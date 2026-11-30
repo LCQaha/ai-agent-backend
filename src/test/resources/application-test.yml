@@ -1,5 +1,10 @@
-# 常规测试启动 Spring 时关闭邮件通知。
+# 常规测试可以在没有 PostgreSQL 和 RustFS 的环境运行。
+spring:
+  autoconfigure:
+    exclude: org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
 app:
+  kb:
+    enabled: false
   mail:
     startup:
       to: ""

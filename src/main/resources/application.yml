@@ -71,3 +71,11 @@ app:
   prompts:
     base01: "${LOVE_SYSTEM_PROMPT_LOCATION:classpath:/prompts/base01.txt}"
     first-app: "${FIRST_APP_SYSTEM_PROMPT_LOCATION:classpath:/prompts/first-app.txt}"
+
+---
+spring:
+  config:
+    activate:
+      on-profile: "!kb"
+  autoconfigure:
+    exclude: org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration

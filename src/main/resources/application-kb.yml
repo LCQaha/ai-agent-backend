@@ -1,0 +1,13 @@
+spring:
+  datasource:
+    url: ${KB_DB_URL:jdbc:postgresql://127.0.0.1:5432/rag_db}
+    username: ${KB_DB_USER:kb_uploader}
+    password: ${KB_DB_PASSWORD}
+app:
+  kb:
+    enabled: true
+    authorization-email: ${KB_AUTH_EMAIL:}
+    storage:
+      endpoint: ${KB_S3_ENDPOINT:http://127.0.0.1:9000}
+      region: ${KB_S3_REGION:us-east-1}
+      bucket: ${KB_S3_BUCKET:ai-agent-kb}
