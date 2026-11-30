@@ -1,0 +1,5 @@
+# 常规测试启动 Spring 时关闭邮件通知。
+app:
+  mail:
+    startup:
+      to: ""

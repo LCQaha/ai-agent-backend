@@ -6,6 +6,18 @@ spring:
     name: ai-agent
   profiles:
     default: prod
+  mail:
+    host: smtp.gmail.com
+    port: 587
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_PASSWORD:}
+    properties:
+      "[mail.smtp.auth]": true
+      "[mail.smtp.starttls.enable]": true
+      "[mail.smtp.starttls.required]": true
+      "[mail.smtp.connectiontimeout]": 5000
+      "[mail.smtp.timeout]": 5000
+      "[mail.smtp.writetimeout]": 5000
   # Spring AI Starter 分别装配 ChatModel 和 EmbeddingModel。
   ai:
     openai:
@@ -44,6 +56,11 @@ logging:
 
 
 app:
+  mail:
+    startup:
+      to: ${MAIL_STARTUP_TO:}
+      subject: ${MAIL_STARTUP_SUBJECT:AI Agent 启动通知}
+      body: ${MAIL_STARTUP_BODY:AI Agent 服务已启动完成。}
   ai:
     session:
       # 自定义 Profile 未配置清理间隔时沿用此值。

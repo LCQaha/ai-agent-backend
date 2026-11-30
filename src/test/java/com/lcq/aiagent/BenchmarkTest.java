@@ -6,6 +6,7 @@ import jakarta.annotation.Resource;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.util.StringUtils;
 
 import java.util.List;
@@ -17,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 导入模型环境变量后，使用 {@code ./mvnw -Dtest=BenchmarkTest test} 运行真实模型验收。
  * 可用 {@code -Dbenchmark.message=问题} 指定单个问题。
  */
+@ActiveProfiles("test")
 @SpringBootTest
 public class BenchmarkTest {
 

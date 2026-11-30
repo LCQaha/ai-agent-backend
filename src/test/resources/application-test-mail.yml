@@ -1,0 +1,14 @@
+# 仅启动邮件测试启用此配置，JavaMailSender 由测试替身接管。
+spring:
+  ai:
+    openai:
+      api-key: local-test-only
+  mail:
+    username: sender@example.invalid
+
+app:
+  mail:
+    startup:
+      to: recipient@example.invalid
+      subject: 测试标题
+      body: 测试正文
