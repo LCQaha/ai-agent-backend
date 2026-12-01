@@ -8,6 +8,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -26,5 +27,12 @@ class DocumentDeletionController {
                                 @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String grant) {
         authorization.requireGrant(grant);
         return deletions.delete(id) ? ResponseEntity.noContent().build() : ResponseEntity.accepted().build();
+    }
+
+    @DeleteMapping("/ai/kb/directories")
+    ResponseEntity<Void> deleteDirectory(@RequestParam String path,
+                                         @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String grant) {
+        authorization.requireGrant(grant);
+        return deletions.deleteDirectory(path) ? ResponseEntity.noContent().build() : ResponseEntity.accepted().build();
     }
 }

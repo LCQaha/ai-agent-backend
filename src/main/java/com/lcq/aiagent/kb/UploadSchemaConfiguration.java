@@ -5,6 +5,7 @@ import org.springframework.beans.factory.InitializingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.DependsOn;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
@@ -24,6 +25,19 @@ class UploadSchemaConfiguration {
                 new ResourceDatabasePopulator(new ClassPathResource("db/kb-documents.sql")).execute(dataSource);
             }
             new ResourceDatabasePopulator(new ClassPathResource("db/kb-file-deletions.sql")).execute(dataSource);
+        });
+    }
+
+    @Bean
+    @DependsOn("uploadSchema")
+    @ConditionalOnProperty(name = "app.kb.etl.enabled", havingValue = "true")
+    InitializingBean etlSchema(DataSource dataSource, JdbcTemplate jdbc, TransactionTemplate transactions) {
+        return () -> transactions.executeWithoutResult(status -> {
+            jdbc.execute("SELECT pg_advisory_xact_lock(610244, 1)");
+            if (!Boolean.TRUE.equals(jdbc.queryForObject("SELECT to_regtype('vector') IS NOT NULL", Boolean.class))) {
+                throw new IllegalStateException("请先在知识库数据库启用 pgvector 扩展（CREATE EXTENSION vector）");
+            }
+            new ResourceDatabasePopulator(new ClassPathResource("db/kb-etl.sql")).execute(dataSource);
         });
     }
 }

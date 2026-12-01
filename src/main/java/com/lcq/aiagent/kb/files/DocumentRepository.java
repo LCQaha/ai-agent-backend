@@ -1,8 +1,12 @@
 package com.lcq.aiagent.kb.files;
 
+import com.lcq.aiagent.kb.etl.KnowledgeFileReader;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.ResultSetExtractor;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -13,7 +17,10 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.text.Normalizer;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.springframework.http.HttpStatus.*;
@@ -21,17 +28,24 @@ import static org.springframework.http.HttpStatus.*;
 @Repository
 @ConditionalOnProperty(name = "app.kb.enabled", havingValue = "true")
 public class DocumentRepository {
-    static final String LIBRARY = "cosmetics";
+    public static final String LIBRARY = "cosmetics";
     public record Revision(UUID taskId, String state, String filename, String bucket, String objectKey, String versionId,
                            Long actualSize, String verifiedSha256, String lastError, Instant createdAt) {}
     public record Detail(UUID documentId, String path, Revision current, Revision latest) {}
-    public record Entry(String kind, String name, String path, UUID documentId, UUID currentTaskId, String latestState) {}
-    public record Directory(String parent, List<Entry> entries, Integer nextOffset) {}
+    public record Entry(String kind, String name, String path, UUID documentId, UUID currentTaskId, String latestState,
+                        String indexState, Integer chunkCount) {}
+    public record IndexSummary(boolean enabled, long total, Map<String, Long> counts) {}
+    public record Directory(String parent, List<Entry> entries, Integer nextOffset, IndexSummary indexSummary) {}
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
 
-    public DocumentRepository(JdbcTemplate jdbc, TransactionTemplate transactions) {
+    public record PublishedRevision(UUID taskId) {}
+
+    private final ApplicationEventPublisher events;
+
+    public DocumentRepository(JdbcTemplate jdbc, TransactionTemplate transactions, ApplicationEventPublisher events) {
+        this.events = events;
         this.jdbc = jdbc;
         this.transactions = transactions;
     }
@@ -104,34 +118,73 @@ public class DocumentRepository {
                 rs.getString("last_error"), rs.getTimestamp("created_at").toInstant());
     }
 
-    public Directory list(String parent, int offset, int limit) {
+    public Directory list(String parent, int offset, int limit, String indexModel) {
         if (offset < 0 || limit < 1 || limit > 500) {
             throw new ResponseStatusException(BAD_REQUEST, "offset 应为非负数，limit 应在 1～500 之间");
         }
         String dir = parent == null || parent.isEmpty() ? "" : normalizePath(parent);
         String prefix = dir.isEmpty() ? "" : dir + "/";
-        List<Entry> rows = jdbc.query("""
+        // The upload-only profile can run on a database that has never created the ETL tables.
+        boolean enabled = indexModel != null;
+        String indexColumns = enabled ? """
+                CASE WHEN d.current_task_id IS NULL THEN 'SOURCE_PENDING'
+                     WHEN lower(substring(relative_path FROM '[.]([^./]+)$')) IN (:extensions)
+                         THEN coalesce(j.state, 'NOT_INDEXED')
+                     ELSE 'UNSUPPORTED' END index_state,
+                coalesce(j.chunk_count, 0) chunk_count
+                """ : "'DISABLED'::text index_state, 0 chunk_count";
+        String joinJob = enabled ? "LEFT JOIN public.kb_etl_job j ON j.task_id=d.current_task_id AND j.model=:model" : "";
+        String sql = """
                 WITH descendants AS (
-                    SELECT document_id, current_task_id, substring(relative_path FROM char_length(?::text)+1) tail
-                    FROM public.kb_document WHERE kb_id = ? AND starts_with(relative_path, ?)
+                    SELECT d.document_id, d.current_task_id, substring(relative_path FROM char_length(:prefix)+1) tail, %s
+                    FROM public.kb_document d %s
+                    WHERE kb_id = :library AND starts_with(relative_path, :prefix)
                 ), children AS (
-                    SELECT DISTINCT 'folder' kind, split_part(tail, '/', 1) name, null::uuid doc, null::uuid current_id
+                    SELECT DISTINCT 'folder' kind, split_part(tail, '/', 1) name, null::uuid doc, null::uuid current_id,
+                           null::text index_state, null::integer chunk_count
                     FROM descendants WHERE strpos(tail, '/') > 0
                     UNION ALL
-                    SELECT 'file', tail, document_id, current_task_id FROM descendants WHERE strpos(tail, '/') = 0
+                    SELECT 'file', tail, document_id, current_task_id, index_state, chunk_count
+                    FROM descendants WHERE strpos(tail, '/') = 0
                 ), page AS (
-                    SELECT * FROM children ORDER BY (kind='folder') DESC, name COLLATE "C" LIMIT ? OFFSET ?
+                    SELECT * FROM children ORDER BY (kind='folder') DESC, name COLLATE "C" LIMIT :pageSize OFFSET :offset
+                ), results AS (
+                    SELECT page.*, last.state, null::bigint file_count FROM page
+                    LEFT JOIN LATERAL (
+                        SELECT state FROM public.kb_import_task WHERE document_id = page.doc
+                        ORDER BY created_at DESC, task_id DESC LIMIT 1
+                    ) last ON true
+                    UNION ALL
+                    SELECT 'summary', null, null, null, index_state, null, null, count(*)
+                    FROM descendants GROUP BY index_state
                 )
-                SELECT page.*, last.state FROM page
-                LEFT JOIN LATERAL (
-                    SELECT state FROM public.kb_import_task WHERE document_id = page.doc
-                    ORDER BY created_at DESC, task_id DESC LIMIT 1
-                ) last ON true ORDER BY (kind='folder') DESC, name COLLATE "C"
-                """, (rs, n) -> new Entry(rs.getString("kind"), rs.getString("name"), prefix + rs.getString("name"),
-                rs.getObject("doc", UUID.class), rs.getObject("current_id", UUID.class), rs.getString("state")),
-                prefix, LIBRARY, prefix, limit + 1, offset);
-        return rows.size() > limit ? new Directory(dir, rows.subList(0, limit), offset + limit)
-                : new Directory(dir, rows, null);
+                SELECT * FROM results ORDER BY (kind='folder') DESC, name COLLATE "C"
+                """.formatted(indexColumns, joinJob);
+        var params = new MapSqlParameterSource().addValue("library", LIBRARY).addValue("prefix", prefix)
+                .addValue("model", indexModel).addValue("extensions", KnowledgeFileReader.SUPPORTED_EXTENSIONS)
+                .addValue("pageSize", limit + 1).addValue("offset", offset);
+        return new NamedParameterJdbcTemplate(jdbc).query(sql, params, rs -> {
+            List<Entry> entries = new ArrayList<>();
+            Map<String, Long> counts = new LinkedHashMap<>();
+            long total = 0;
+            while (rs.next()) {
+                String kind = rs.getString("kind");
+                String indexState = rs.getString("index_state");
+                if ("summary".equals(kind)) {
+                    long count = rs.getLong("file_count");
+                    counts.put(indexState, count);
+                    total += count;
+                } else {
+                    String name = rs.getString("name");
+                    entries.add(new Entry(kind, name, prefix + name, rs.getObject("doc", UUID.class),
+                            rs.getObject("current_id", UUID.class), rs.getString("state"), indexState,
+                            rs.getObject("chunk_count", Integer.class)));
+                }
+            }
+            boolean more = entries.size() > limit;
+            if (more) entries.remove(limit);
+            return new Directory(dir, entries, more ? offset + limit : null, new IndexSummary(enabled, total, counts));
+        });
     }
 
     /** Registering a task and choosing its base version must share the caller's short SQL transaction. */
@@ -202,11 +255,12 @@ public class DocumentRepository {
                     WHERE t.task_id = verdict.task_id AND t.state IN ('PENDING_UPLOAD', 'VERIFYING', 'EXPIRED')
                     """, size, eTag, version, actualSha256, size, version, actualSha256, actualSha256, taskId);
             if (changed == 1) {
-                jdbc.update("""
+                int published = jdbc.update("""
                         UPDATE public.kb_document d SET current_task_id = t.task_id, updated_at = now()
                         FROM public.kb_import_task t WHERE t.task_id = ? AND t.document_id = d.document_id
                           AND t.state = 'READY' AND d.current_task_id IS NOT DISTINCT FROM t.base_task_id
                         """, taskId);
+                if (published == 1) events.publishEvent(new PublishedRevision(taskId));
             }
         });
     }

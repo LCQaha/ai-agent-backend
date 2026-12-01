@@ -26,13 +26,17 @@ class DocumentController {
     private final UploadAuthorization authorization;
     private final UploadStorage storage;
     private final String bucket;
+    private final String indexModel;
 
     DocumentController(DocumentRepository documents, UploadAuthorization authorization, UploadStorage storage,
-                       @Value("${app.kb.storage.bucket}") String bucket) {
+                       @Value("${app.kb.storage.bucket}") String bucket,
+                       @Value("${app.kb.etl.enabled:false}") boolean etlEnabled,
+                       @Value("${spring.ai.openai.embedding.model:}") String embeddingModel) {
         this.documents = documents;
         this.authorization = authorization;
         this.storage = storage;
         this.bucket = bucket;
+        this.indexModel = etlEnabled ? embeddingModel : null;
     }
 
     @GetMapping
@@ -41,7 +45,7 @@ class DocumentController {
             @RequestParam(defaultValue = "") String parent, @RequestParam(defaultValue = "0") int offset,
             @RequestParam(defaultValue = "200") int limit) {
         authorization.requireGrant(grant);
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(documents.list(parent, offset, limit));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(documents.list(parent, offset, limit, indexModel));
     }
 
     @GetMapping("/{id}")

@@ -28,6 +28,11 @@ class DocumentDeletionHttpTest {
         http.perform(delete(endpoint)).andExpect(status().isUnauthorized());
         http.perform(delete(endpoint).header(HttpHeaders.AUTHORIZATION, "Bearer expired"))
                 .andExpect(status().isUnauthorized());
+        http.perform(delete("/ai/kb/directories").param("path", "guides"))
+                .andExpect(status().isUnauthorized());
+        http.perform(delete("/ai/kb/directories").param("path", "guides")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer expired"))
+                .andExpect(status().isUnauthorized());
         verifyNoInteractions(deletion);
     }
 
@@ -39,6 +44,18 @@ class DocumentDeletionHttpTest {
                 .andExpect(status().isNoContent()).andExpect(content().string(""));
         http.perform(delete(endpoint).header(HttpHeaders.AUTHORIZATION, grant)).andExpect(status().isAccepted());
         http.perform(delete(endpoint).header(HttpHeaders.AUTHORIZATION, grant)).andExpect(status().isConflict());
+        verify(authorization, times(3)).requireGrant(grant);
+    }
+
+    @Test
+    void deletesTheNamedDirectoryWithTheSameCompletionContractAsAFile() throws Exception {
+        String path = "docs/成分 100%_有效";
+        when(deletion.deleteDirectory(path)).thenReturn(true, false)
+                .thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND));
+        var request = delete("/ai/kb/directories").param("path", path).header(HttpHeaders.AUTHORIZATION, grant);
+        http.perform(request).andExpect(status().isNoContent());
+        http.perform(request).andExpect(status().isAccepted());
+        http.perform(request).andExpect(status().isNotFound());
         verify(authorization, times(3)).requireGrant(grant);
     }
 }

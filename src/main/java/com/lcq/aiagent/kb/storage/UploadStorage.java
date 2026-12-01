@@ -13,6 +13,7 @@ import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -64,12 +65,17 @@ public class UploadStorage {
                 .url().toExternalForm();
     }
 
+    /** Caller closes the stream. Require a concrete version so replacements cannot change the input. */
+    public InputStream openVersion(String sourceBucket, String key, String versionId) {
+        if (!bucket.equals(sourceBucket) || versionId == null || versionId.isBlank() || "null".equals(versionId)) {
+            throw new IllegalArgumentException("无法定位指定版本的知识库原件");
+        }
+        return client.getObject(request -> request.bucket(bucket).key(key).versionId(versionId));
+    }
+
     /** Hash the exact version observed at confirmation, using bounded memory for multipart objects too. */
     public String sha256(String key, String versionId) {
-        if (versionId == null || versionId.isBlank()) {
-            throw new IllegalArgumentException("缺少对象版本号");
-        }
-        try (var input = client.getObject(request -> request.bucket(bucket).key(key).versionId(versionId))) {
+        try (var input = openVersion(bucket, key, versionId)) {
             var digest = MessageDigest.getInstance("SHA-256");
             byte[] buffer = new byte[64 * 1024];
             int count;

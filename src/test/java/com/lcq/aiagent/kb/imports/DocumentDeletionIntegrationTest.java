@@ -63,7 +63,7 @@ class DocumentDeletionIntegrationTest {
         bucket = "delete-test-" + UUID.randomUUID();
         path = UUID.randomUUID() + "/README.md";
         tasks = new ImportTaskRepository(jdbc);
-        documents = new DocumentRepository(jdbc, transactions);
+        documents = new DocumentRepository(jdbc, transactions, event -> {});
         var authorization = mock(UploadAuthorization.class);
         when(authorization.requireGrant("grant")).thenReturn(Instant.now().plusSeconds(600));
         uploads = new ImportTaskService(tasks, documents, transactions, storage, authorization, bucket, 5L << 20, 5L << 20);
@@ -77,6 +77,96 @@ class DocumentDeletionIntegrationTest {
     private void publish(ImportTaskService.Created task, String hash) {
         assertTrue(tasks.startVerification(task.taskId(), 4, "etag", "v1"));
         documents.publish(task.taskId(), 4, "etag", "v1", hash);
+    }
+
+    private ImportTaskService.Created upload(String path, String hashDigit) {
+        var request = request(path, hashDigit);
+        var task = uploads.create("grant", request, TOKEN);
+        publish(task, request.sha256());
+        return task;
+    }
+
+    @Test
+    void directoryDeletionFollowsExactPathSegmentsAcrossAllDescendantsAndRevisions() {
+        String base = UUID.randomUUID().toString();
+        String directory = base + "/草本%_";
+        var first = upload(directory + "/README.md", "a");
+        var updated = upload(directory + "/README.md", "b");
+        var nested = upload(directory + "/产品/防晒/README.md", "c");
+        var prefixNeighbor = upload(directory + "-副本/README.md", "d");
+        var likeNeighbor = upload(base + "/草本ABC/README.md", "e");
+
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class,
+                () -> deletion.deleteDirectory("")).getStatusCode());
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class,
+                () -> deletion.deleteDirectory("/")).getStatusCode());
+        assertEquals(HttpStatus.NOT_FOUND, assertThrows(ResponseStatusException.class,
+                () -> deletion.deleteDirectory(directory + "/README.md")).getStatusCode());
+        assertTrue(deletion.deleteDirectory(directory));
+        assertEquals(HttpStatus.NOT_FOUND, assertThrows(ResponseStatusException.class,
+                () -> deletion.deleteDirectory(directory)).getStatusCode());
+
+        assertNull(documents.find(directory + "/README.md"));
+        assertNull(documents.find(directory + "/产品/防晒/README.md"));
+        verify(storage).purgeObject(first.objectKey());
+        verify(storage).purgeObject(updated.objectKey());
+        verify(storage).purgeObject(nested.objectKey());
+        verify(storage, never()).purgeObject(prefixNeighbor.objectKey());
+        verify(storage, never()).purgeObject(likeNeighbor.objectKey());
+        assertEquals(prefixNeighbor.taskId(), documents.find(directory + "-副本/README.md").current().taskId());
+        assertEquals(likeNeighbor.taskId(), documents.find(base + "/草本ABC/README.md").current().taskId());
+    }
+
+    @Test
+    void activeDescendantBlocksWholeDirectoryEvenIfItArrivesDuringStorageCheck() {
+        String directory = UUID.randomUUID().toString();
+        var ready = upload(directory + "/README.md", "a");
+        String pendingPath = directory + "/新建/README.md";
+        doAnswer(call -> {
+            uploads.create("grant", request(pendingPath, "b"), TOKEN);
+            return null;
+        }).when(storage).checkVersionListing(ready.objectKey());
+
+        // The first deletion races the new upload; the second already sees its PENDING_UPLOAD task.
+        for (int attempt = 0; attempt < 2; attempt++) {
+            assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                    () -> deletion.deleteDirectory(directory)).getStatusCode());
+        }
+        assertEquals(ready.taskId(), documents.find(directory + "/README.md").current().taskId());
+        assertEquals("PENDING_UPLOAD", documents.find(pendingPath).latest().state());
+        assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM public.kb_deleted_object WHERE bucket=?", Integer.class, bucket));
+        verify(storage, never()).purgeObject(anyString());
+    }
+
+    @Test
+    void wholeDirectoryRetiresBeyondListingPageAndCompletesRemainingObjectCleanup() {
+        String directory = UUID.randomUUID().toString();
+        int count = 201; // One more than the default HTTP directory page.
+        jdbc.update("""
+                WITH documents AS (
+                    INSERT INTO public.kb_document(document_id, kb_id, relative_path)
+                    SELECT gen_random_uuid(), ?, ? || '/' || n || '.md' FROM generate_series(1, ?) n
+                    RETURNING document_id, relative_path
+                )
+                INSERT INTO public.kb_import_task(task_id,document_id,task_token_hash,original_name,bucket,
+                    object_key,content_type,expected_size,upload_mode,part_size,state)
+                SELECT document_id, document_id, repeat('a',64), split_part(relative_path,'/',2), ?,
+                    'imports/' || document_id || '/source.md', 'text/markdown', 4, 'single', 0, 'READY' FROM documents
+                """, DocumentRepository.LIBRARY, directory, count, bucket);
+        jdbc.update("""
+                UPDATE public.kb_document d SET current_task_id=t.task_id FROM public.kb_import_task t
+                WHERE d.document_id=t.document_id AND t.bucket=?
+                """, bucket);
+        assertEquals(200, documents.list(directory, 0, 200, null).nextOffset());
+
+        assertFalse(deletion.deleteDirectory(directory)); // Directory is gone, physical cleanup continues.
+        assertTrue(documents.list(directory, 0, 200, null).entries().isEmpty());
+        assertEquals(count, jdbc.queryForObject("SELECT count(*) FROM public.kb_deleted_object WHERE bucket=?", Integer.class, bucket));
+        for (int run = 0; run < 10; run++) deletion.reconcile();
+        assertEquals(0, jdbc.queryForObject("""
+                SELECT count(*) FROM public.kb_deleted_object WHERE bucket=? AND cleaned_at IS NULL
+                """, Integer.class, bucket));
+        verify(storage, times(count)).purgeObject(anyString());
     }
 
     @Test

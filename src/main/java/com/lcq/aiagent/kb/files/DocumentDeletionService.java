@@ -9,6 +9,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.DependsOn;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.SqlArrayValue;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -19,6 +20,7 @@ import software.amazon.awssdk.services.s3.model.S3Exception;
 import static org.springframework.http.HttpStatus.BAD_GATEWAY;
 import static org.springframework.http.HttpStatus.CONFLICT;
 import static org.springframework.http.HttpStatus.FORBIDDEN;
+import static org.springframework.http.HttpStatus.NOT_FOUND;
 
 @Service
 @DependsOn("uploadSchema")
@@ -41,23 +43,56 @@ public class DocumentDeletionService {
     }
 
     public boolean delete(UUID documentId) {
-        String key = checkTasks(documentId, false);
+        return deleteDocuments(List.of(documentId), null);
+    }
+
+    public boolean deleteDirectory(String path) {
+        String prefix = DocumentRepository.normalizePath(path) + "/";
+        List<UUID> documentIds = descendants(prefix, false);
+        if (documentIds.isEmpty()) throw new ResponseStatusException(NOT_FOUND, "找不到该知识库目录");
+        return deleteDocuments(documentIds, prefix);
+    }
+
+    private List<UUID> descendants(String prefix, boolean lock) {
+        return jdbc.queryForList("""
+                SELECT document_id FROM public.kb_document WHERE kb_id = ? AND starts_with(relative_path, ?)
+                ORDER BY document_id
+                """ + (lock ? " FOR UPDATE" : ""), UUID.class, DocumentRepository.LIBRARY, prefix);
+    }
+
+    private boolean deleteDocuments(List<UUID> documentIds, String directoryPrefix) {
+        var ids = new SqlArrayValue("uuid", documentIds.toArray());
+        String key = checkTasks(ids, false);
         boolean storageAvailable = key == null || checkVersionListing(key);
-        transactions.executeWithoutResult(status -> retireDocument(documentId));
+        transactions.executeWithoutResult(status -> {
+            // Serialize namespace edits with registration, then lock documents before tasks, as publication does.
+            jdbc.execute("SELECT pg_advisory_xact_lock(610244, 2)");
+            if (directoryPrefix != null) {
+                if (!descendants(directoryPrefix, true).equals(documentIds)) {
+                    throw new ResponseStatusException(CONFLICT, "目录内容已变化，请刷新后重新确认删除");
+                }
+            } else if (jdbc.queryForList("""
+                    SELECT document_id FROM public.kb_document WHERE kb_id = ? AND document_id = ? FOR UPDATE
+                    """, UUID.class, DocumentRepository.LIBRARY, documentIds.get(0)).isEmpty()) {
+                return; // A repeated single-file deletion can still finish its pending tombstones below.
+            }
+            checkTasks(ids, true);
+            retireDocuments(ids);
+        });
         if (!storageAvailable) return false;
-        // Bound foreground work for documents with a long revision history.
+        // Bound foreground cleanup for the whole request, irrespective of folder size or revision count.
         var targets = jdbc.query("""
                 SELECT task_id, object_key, multipart_upload_id FROM public.kb_deleted_object
-                WHERE document_id = ? AND bucket = ? AND cleaned_at IS NULL
+                WHERE document_id = ANY(?) AND bucket = ? AND cleaned_at IS NULL
                 ORDER BY task_id LIMIT 8
                 """, (rs, n) -> new Target(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3)),
-                documentId, bucket);
+                ids, bucket);
         for (var target : targets) {
             if (!clean(target)) break;
         }
         return !Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS(SELECT FROM public.kb_deleted_object WHERE document_id = ? AND cleaned_at IS NULL)
-                """, Boolean.class, documentId));
+                SELECT EXISTS(SELECT FROM public.kb_deleted_object WHERE document_id = ANY(?) AND cleaned_at IS NULL)
+                """, Boolean.class, ids));
     }
 
     private boolean checkVersionListing(String key) {
@@ -77,46 +112,38 @@ public class DocumentDeletionService {
         }
     }
 
-    private void retireDocument(UUID documentId) {
-        // Same namespace lock as upload registration, followed by the same document lock as publication.
-        jdbc.execute("SELECT pg_advisory_xact_lock(610244, 2)");
-        if (jdbc.queryForList("""
-                SELECT document_id FROM public.kb_document WHERE kb_id = ? AND document_id = ? FOR UPDATE
-                """, UUID.class, DocumentRepository.LIBRARY, documentId).isEmpty()) return;
-
-        checkTasks(documentId, true);
-
+    private void retireDocuments(SqlArrayValue ids) {
         jdbc.update("""
                 INSERT INTO public.kb_deleted_object (task_id, document_id, bucket, object_key, multipart_upload_id)
                 SELECT task_id, document_id, bucket, object_key, multipart_upload_id
-                FROM public.kb_import_task WHERE document_id = ?
-                """, documentId);
-        jdbc.update("UPDATE public.kb_document SET current_task_id = NULL WHERE document_id = ?", documentId);
-        jdbc.update("DELETE FROM public.kb_import_task WHERE document_id = ?", documentId);
-        jdbc.update("DELETE FROM public.kb_document WHERE document_id = ?", documentId);
+                FROM public.kb_import_task WHERE document_id = ANY(?)
+                """, ids);
+        jdbc.update("UPDATE public.kb_document SET current_task_id = NULL WHERE document_id = ANY(?)", ids);
+        jdbc.update("DELETE FROM public.kb_import_task WHERE document_id = ANY(?)", ids);
+        jdbc.update("DELETE FROM public.kb_document WHERE document_id = ANY(?)", ids);
     }
 
     // Recheck under row locks when retiring; permissions are probed outside the transaction.
-    private String checkTasks(UUID documentId, boolean lock) {
+    private String checkTasks(SqlArrayValue ids, boolean lock) {
         String sql = """
-                SELECT t.task_id, t.object_key, t.bucket, t.state = 'VERIFYING' OR
+                SELECT t.task_id, t.object_key, t.bucket, d.relative_path, t.state = 'VERIFYING' OR
                     (t.state = 'PENDING_UPLOAD' AND t.expires_at > now()) AS active
                 FROM public.kb_import_task t JOIN public.kb_document d USING (document_id)
-                WHERE t.document_id = ? AND d.kb_id = ? ORDER BY t.task_id
+                WHERE t.document_id = ANY(?) AND d.kb_id = ? ORDER BY t.task_id
                 """ + (lock ? " FOR UPDATE OF t" : "");
         return jdbc.query(sql, rs -> {
             String key = null;
             while (rs.next()) {
                 key = rs.getString("object_key");
                 if (rs.getBoolean("active")) {
-                    throw new ResponseStatusException(CONFLICT, "该文件正在上传或核验，请完成后再删除");
+                    throw new ResponseStatusException(CONFLICT, "文件「" + rs.getString("relative_path") + "」正在上传或核验，请完成后再删除");
                 }
                 if (!bucket.equals(rs.getString("bucket")) || !key.startsWith("imports/" + rs.getObject("task_id") + "/")) {
                     throw new ResponseStatusException(CONFLICT, "原件的存储位置与导入任务不匹配，无法删除");
                 }
             }
             return key;
-        }, documentId, DocumentRepository.LIBRARY);
+        }, ids, DocumentRepository.LIBRARY);
     }
 
     @Scheduled(fixedDelayString = "${app.kb.upload.reconcile-interval:30s}")

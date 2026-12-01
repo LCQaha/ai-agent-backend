@@ -11,3 +11,5 @@ app:
       endpoint: ${KB_S3_ENDPOINT:http://127.0.0.1:9000}
       region: ${KB_S3_REGION:us-east-1}
       bucket: ${KB_S3_BUCKET:ai-agent-kb}
+    etl:
+      enabled: ${KB_ETL_ENABLED:false}
