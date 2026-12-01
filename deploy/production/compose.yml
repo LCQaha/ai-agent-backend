@@ -1,0 +1,66 @@
+name: beauty-prod
+services:
+  backend:
+    image: ${APP_IMAGE:?在发布命令中指定已构建的镜像}
+    pull_policy: never
+    restart: unless-stopped
+    user: "10001:10001"
+    init: true
+    read_only: true
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=128m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 60s
+    ports:
+      - "127.0.0.1:${BEAUTY_HOST_PORT:-8090}:8080"
+    environment:
+      SERVER_PORT: "8080"
+      SPRING_PROFILES_ACTIVE: prod,kb
+      SPRING_CONFIG_IMPORT: configtree:/run/secrets/
+      KB_DB_URL: jdbc:postgresql://beauty-postgres:5432/rag_db
+      KB_DB_USER: kb_uploader
+      KB_S3_ENDPOINT: http://rustfs:9000
+      KB_S3_PUBLIC_ENDPOINT: https://beauty.19271949.xyz
+      KB_S3_BUCKET: ai-agent-kb
+      KB_ETL_ENABLED: "true"
+      KB_AUTH_EMAIL: ${KB_AUTH_EMAIL:-${MAIL_USERNAME}}
+      OPENAI_MODEL: ${OPENAI_MODEL:?配置聊天模型}
+      OPENAI_REASONING_EFFORT: ${OPENAI_REASONING_EFFORT:-medium}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:?配置兼容 OpenAI 的 API 基址}
+      OPENAI_EMBEDDING_MODEL: ${OPENAI_EMBEDDING_MODEL:?配置与向量库一致的模型}
+      OPENAI_EMBEDDING_BASE_URL: ${OPENAI_EMBEDDING_BASE_URL:-${OPENAI_BASE_URL}}
+      MAIL_HOST: ${MAIL_HOST:-smtp.gmail.com}
+      MAIL_PORT: ${MAIL_PORT:-587}
+      MAIL_USERNAME: ${MAIL_USERNAME:?配置 SMTP 登录名}
+      MAIL_FROM: ${MAIL_FROM:-${MAIL_USERNAME}}
+      JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=65.0 -XX:+ExitOnOutOfMemoryError"
+    healthcheck:
+      test: ["CMD","curl","--noproxy","*","-fsS","http://127.0.0.1:8080/ai/kb/upload-auth/status"]
+      interval: 5s
+      timeout: 4s
+      retries: 24
+      start_period: 20s
+    secrets: [OPENAI_API_KEY, KB_DB_PASSWORD, MAIL_PASSWORD, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]
+    networks:
+      edge:
+        aliases: [beauty-api]
+      db: {}
+      storage: {}
+    logging:
+      driver: local
+      options: {max-size: "10m", max-file: "3"}
+networks:
+  edge: {external: true, name: "${BEAUTY_EDGE_NETWORK:-app-net}"}
+  db: {external: true, name: "${BEAUTY_DB_NETWORK:-beauty-pg-net}"}
+  storage: {external: true, name: "${BEAUTY_DATA_NETWORK:-ai-beauty-data}"}
+secrets:
+  OPENAI_API_KEY:
+    file: ${BEAUTY_SECRETS_DIR:-/opt/secrets/beauty}/OPENAI_API_KEY
+  KB_DB_PASSWORD:
+    file: ${BEAUTY_SECRETS_DIR:-/opt/secrets/beauty}/KB_DB_PASSWORD
+  AWS_ACCESS_KEY_ID:
+    file: ${BEAUTY_SECRETS_DIR:-/opt/secrets/beauty}/AWS_ACCESS_KEY_ID
+  AWS_SECRET_ACCESS_KEY:
+    file: ${BEAUTY_SECRETS_DIR:-/opt/secrets/beauty}/AWS_SECRET_ACCESS_KEY
+  MAIL_PASSWORD:
+    file: ${BEAUTY_SMTP_KEY_FILE:-${BEAUTY_SECRETS_DIR:-/opt/secrets/beauty}/GMAIL_APP_PASSWORD}

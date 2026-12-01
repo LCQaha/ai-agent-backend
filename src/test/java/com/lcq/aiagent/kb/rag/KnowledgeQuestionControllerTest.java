@@ -4,13 +4,14 @@ import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
-import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import reactor.core.publisher.Flux;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
@@ -19,49 +20,42 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class KnowledgeQuestionControllerTest {
+    private final UUID id = UUID.randomUUID();
+    private final Instant expires = Instant.parse("2026-12-31T12:00:00Z");
     private final KnowledgeChatService chat = mock(KnowledgeChatService.class);
     private final MockMvc mvc = MockMvcBuilders
             .standaloneSetup(new KnowledgeQuestionController(chat)).build();
 
     @Test
-    void returnsOnlyTheAnswerWithoutLoginOrAnUploadGrant() throws Exception {
-        when(chat.ask("有哪些资料？")).thenReturn(new KnowledgeAnswer("没有相关片段。"));
+    void returnsTheSessionAndAnswerWithoutLoginOrAnUploadGrant() throws Exception {
+        when(chat.ask("有哪些资料？", null)).thenReturn(new KnowledgeAnswer("没有相关片段。", id, expires));
         mvc.perform(post("/ai/kb/ask")
                         .contentType(MediaType.APPLICATION_JSON).content("{\"message\":\"有哪些资料？\"}"))
                 .andExpect(status().isOk())
                 .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
-                .andExpect(content().json("{\"answer\":\"没有相关片段。\"}", JsonCompareMode.STRICT));
-        verify(chat).ask("有哪些资料？");
+                .andExpect(jsonPath("$.answer").value("没有相关片段。"))
+                .andExpect(jsonPath("$.conversationId").value(id.toString()))
+                .andExpect(jsonPath("$.expiresAt").value(expires.toString()));
+        verify(chat).ask("有哪些资料？", null);
     }
 
     @Test
     void acceptsAnonymousStreamingAndWritesOrderedSseFrames() throws Exception {
-        when(chat.stream("提问")).thenReturn(Flux.just("第一段", "第二段"));
+        when(chat.stream("提问", id)).thenReturn(new KnowledgeChatService.StreamTurn(id, expires, Flux.just("第一段", "第二段")));
         var body = streamResponse();
 
-        assertThat(body).isEqualTo("""
-                event:turn.started
-                data: {}
-
-                event:generation.started
-                data: {}
-
-                event:answer.delta
-                data: {"text":"第一段"}
-
-                event:answer.delta
-                data: {"text":"第二段"}
-
-                event:turn.finished
-                data: {"status":"completed"}
-
-                """);
+        assertThat(body).containsSubsequence("event:turn.started", "event:generation.started", "event:answer.delta",
+                "第一段", "event:answer.delta", "第二段", "event:turn.finished", "completed");
+        String started = body.substring(0, body.indexOf("event:generation.started"));
+        assertThat(started).contains("\"conversationId\":\"" + id + "\"", "\"expiresAt\":\"" + expires + "\"");
+        verify(chat).stream("提问", id);
     }
 
     @Test
     void closesPartialStreamWithOnlyOneSanitizedFailure() throws Exception {
         var failure = new IllegalStateException("private detail", new DataAccessResourceFailureException("private table"));
-        when(chat.stream("提问")).thenReturn(Flux.just("收到").concatWith(Flux.error(failure)));
+        when(chat.stream("提问", id)).thenReturn(new KnowledgeChatService.StreamTurn(id, expires,
+                Flux.just("收到").concatWith(Flux.error(failure))));
 
         assertThat(streamResponse())
                 .containsSubsequence("event:answer.delta", "收到", "event:turn.finished")
@@ -72,12 +66,24 @@ class KnowledgeQuestionControllerTest {
 
     private String streamResponse() throws Exception {
         var request = mvc.perform(post("/ai/kb/ask/event-stream").contentType(MediaType.APPLICATION_JSON)
-                        .accept(MediaType.TEXT_EVENT_STREAM).content("{\"message\":\"提问\"}"))
+                        .accept(MediaType.TEXT_EVENT_STREAM).content("{\"message\":\"提问\",\"conversationId\":\"" + id + "\"}"))
                 .andExpect(request().asyncStarted()).andReturn();
         return mvc.perform(asyncDispatch(request)).andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_EVENT_STREAM))
                 .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
                 .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void oldIdsGetAnExplicitErrorFromBothEndpoints() throws Exception {
+        when(chat.ask("提问", id)).thenThrow(new KnowledgeConversationExpiredException());
+        when(chat.stream("提问", id)).thenThrow(new KnowledgeConversationExpiredException());
+        mvc.perform(post("/ai/kb/ask").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"message\":\"提问\",\"conversationId\":\"" + id + "\"}"))
+                .andExpect(status().isGone())
+                .andExpect(jsonPath("$.code").value("conversation_expired"));
+        assertThat(streamResponse()).containsOnlyOnce("event:turn.finished")
+                .contains("conversation_expired", "failed").doesNotContain("turn.started", "completed");
     }
 
     @Test

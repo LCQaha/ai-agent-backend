@@ -8,6 +8,7 @@ spring:
 
 app:
   mail:
+    from: verified-sender@example.invalid
     startup:
       to: recipient@example.invalid
       subject: 测试标题

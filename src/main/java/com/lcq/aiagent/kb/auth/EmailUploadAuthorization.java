@@ -36,7 +36,7 @@ class EmailUploadAuthorization implements UploadAuthorization {
     private final String developerEmail;
 
     EmailUploadAuthorization(JdbcTemplate jdbc, TransactionTemplate transactions, JavaMailSender sender,
-                             @Value("${spring.mail.username}") String from,
+                             @Value("${app.mail.from}") String from,
                              @Value("${app.kb.authorization-email}") String developerEmail) {
         this.jdbc = jdbc;
         this.transactions = transactions;

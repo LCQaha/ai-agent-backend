@@ -3,6 +3,7 @@ package com.lcq.aiagent.chat.service.impl;
 import com.lcq.aiagent.chat.dto.response.FirstAppResponse;
 import com.lcq.aiagent.chat.exception.EmptyModelResponseException;
 import com.lcq.aiagent.chat.service.FirstAppService;
+import com.lcq.aiagent.chat.session.ChatSessionAdvisors;
 import com.lcq.aiagent.chat.sse.ChatEventType;
 import com.lcq.aiagent.chat.sse.FirstAppStreamError;
 import lombok.extern.slf4j.Slf4j;
@@ -13,8 +14,6 @@ import org.springframework.ai.session.Session;
 import org.springframework.ai.session.SessionService;
 import org.springframework.ai.session.advisor.SessionAdvisors;
 import org.springframework.ai.session.compaction.ChatModelSummarizer;
-import org.springframework.ai.session.compaction.TurnCountTrigger;
-import org.springframework.ai.session.compaction.WindowCompactionStrategy;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.Resource;
 import org.springframework.http.codec.ServerSentEvent;
@@ -40,20 +39,10 @@ public class FirstAppServiceImpl implements FirstAppService {
                                @Value("${app.ai.memory.trigger-turns}") int triggerTurns,
                                @Value("${app.ai.memory.keep-turns}") int keepTurns,
                                ChatModelSummarizer chatModelSummarizer) {
-        Assert.isTrue(keepTurns > 0 && keepTurns < triggerTurns,
-                "会话压缩参数须满足 0 < keep-turns < trigger-turns");
         this.sessionService = sessionService;
-        var trigger = new TurnCountTrigger(triggerTurns);
-        var window = WindowCompactionStrategy.builder()
-                .lastTurns(keepTurns)
-                .summarizer(chatModelSummarizer)
-                .build();
         this.chatClient = builder
                 .defaultSystem(systemPrompt, StandardCharsets.UTF_8)
-                .defaultAdvisors(SessionAdvisors.builder(sessionService)
-                        .compaction(trigger, window)
-                        .asyncCompaction(true)
-                        .build())
+                .defaultAdvisors(ChatSessionAdvisors.build(sessionService, triggerTurns, keepTurns, chatModelSummarizer))
                 .defaultAdvisors(SimpleLoggerAdvisor.builder().build())
                 .build();
     }

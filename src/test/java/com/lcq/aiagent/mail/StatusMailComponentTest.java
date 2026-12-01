@@ -30,7 +30,7 @@ class StatusMailComponentTest {
         verify(mailSender, timeout(5000)).send(sent.capture());
 
         var message = sent.getValue();
-        assertThat(message.getFrom()).isEqualTo(environment.getRequiredProperty("spring.mail.username"));
+        assertThat(message.getFrom()).isEqualTo("verified-sender@example.invalid");
         assertThat(message.getTo()).containsExactly(environment.getRequiredProperty("app.mail.startup.to"));
         assertThat(message.getSubject()).isEqualTo(environment.getRequiredProperty("app.mail.startup.subject"));
         assertThat(message.getText()).isEqualTo(environment.getRequiredProperty("app.mail.startup.body"));

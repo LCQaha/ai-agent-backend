@@ -1,0 +1,72 @@
+name: ai-beauty-storage
+
+x-rustfs-image: &image rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+
+services:
+  rustfs:
+    image: *image
+    restart: unless-stopped
+    command: ["/data"]
+    environment:
+      RUSTFS_ACCESS_KEY_FILE: /run/secrets/RUSTFS_ACCESS_KEY
+      RUSTFS_SECRET_KEY_FILE: /run/secrets/RUSTFS_SECRET_KEY
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_REGION: us-east-1
+      RUSTFS_OBS_LOGGER_LEVEL: warn
+      RUSTFS_OBS_LOG_KEEP_FILES: "3"
+      TZ: Asia/Shanghai
+    secrets: [RUSTFS_ACCESS_KEY, RUSTFS_SECRET_KEY]
+    volumes:
+      - objects:/data
+    networks:
+      data:
+      edge:
+        aliases: [beauty-oss]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+      start_period: 20s
+    stop_grace_period: 60s
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  init:
+    image: *image
+    profiles: [setup]
+    networks: [data]
+    secrets: [RUSTFS_ACCESS_KEY, RUSTFS_SECRET_KEY, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]
+    entrypoint: ["/bin/sh", "/setup/bootstrap.sh"]
+    volumes:
+      - ./bootstrap.sh:/setup/bootstrap.sh:ro
+      - ./app-policy.json:/setup/app-policy.json:ro
+    tmpfs:
+      - /tmp:mode=1777
+
+secrets:
+  RUSTFS_ACCESS_KEY:
+    file: ${BEAUTY_SECRETS_DIR:-/opt/secrets/beauty}/RUSTFS_ACCESS_KEY
+  RUSTFS_SECRET_KEY:
+    file: ${BEAUTY_SECRETS_DIR:-/opt/secrets/beauty}/RUSTFS_SECRET_KEY
+  AWS_ACCESS_KEY_ID:
+    file: ${BEAUTY_SECRETS_DIR:-/opt/secrets/beauty}/AWS_ACCESS_KEY_ID
+  AWS_SECRET_ACCESS_KEY:
+    file: ${BEAUTY_SECRETS_DIR:-/opt/secrets/beauty}/AWS_SECRET_ACCESS_KEY
+
+networks:
+  data:
+    external: true
+    name: ${BEAUTY_DATA_NETWORK:-ai-beauty-data}
+  edge:
+    external: true
+    name: ${BEAUTY_EDGE_NETWORK:-app-net}
+
+volumes:
+  objects:
+    external: true
+    name: ${BEAUTY_RUSTFS_VOLUME:-ai-beauty-rustfs-data}

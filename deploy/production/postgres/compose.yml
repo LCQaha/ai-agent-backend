@@ -1,0 +1,35 @@
+name: beauty-postgres
+services:
+  postgres:
+    image: ${BEAUTY_PG_IMAGE:-pgvector/pgvector:pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: rag_db
+      POSTGRES_PASSWORD_FILE: /run/secrets/POSTGRES_PASSWORD
+    secrets: [POSTGRES_PASSWORD, KB_DB_PASSWORD]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      db:
+        aliases: [beauty-postgres]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "rag_db", "-h", "127.0.0.1"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+    logging:
+      driver: local
+      options: {max-size: "10m", max-file: "3"}
+volumes:
+  pgdata:
+    external: true
+    name: ${BEAUTY_PG_VOLUME:-beauty-pgdata}
+networks:
+  db:
+    name: ${BEAUTY_DB_NETWORK:-beauty-pg-net}
+    internal: true
+secrets:
+  POSTGRES_PASSWORD:
+    file: ${BEAUTY_SECRETS_DIR:-/opt/secrets/beauty}/POSTGRES_PASSWORD
+  KB_DB_PASSWORD:
+    file: ${BEAUTY_SECRETS_DIR:-/opt/secrets/beauty}/KB_DB_PASSWORD

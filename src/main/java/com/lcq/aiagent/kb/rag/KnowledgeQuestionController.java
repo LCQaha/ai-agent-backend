@@ -1,11 +1,11 @@
 package com.lcq.aiagent.kb.rag;
 
 import com.lcq.aiagent.ai.ModelCallError;
-import com.lcq.aiagent.chat.dto.request.ChatRequestDTO;
 import com.lcq.aiagent.chat.exception.EmptyModelResponseException;
 import com.lcq.aiagent.chat.sse.ChatEventType;
 import com.openai.errors.OpenAIException;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -26,6 +26,7 @@ import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Flux;
 
 import java.util.Map;
+import java.util.UUID;
 
 import static com.lcq.aiagent.chat.sse.SSEUtil.event;
 
@@ -41,33 +42,41 @@ class KnowledgeQuestionController {
     }
 
     @PostMapping("/ask")
-    ResponseEntity<KnowledgeAnswer> ask(@Valid @RequestBody ChatRequestDTO question) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(chat.ask(question.message()));
+    ResponseEntity<KnowledgeAnswer> ask(@Valid @RequestBody Question question) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(chat.ask(question.message(), question.conversationId()));
     }
 
     @PostMapping(value = "/ask/event-stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    ResponseEntity<Flux<ServerSentEvent<Map<String, Object>>>> stream(@Valid @RequestBody ChatRequestDTO question) {
-        var events = Flux.defer(() -> chat.stream(question.message()))
-                .map(text -> event(ChatEventType.ANSWER_DELTA, Map.of("text", text)))
-                .startWith(event(ChatEventType.TURN_STARTED, Map.of()), event(ChatEventType.GENERATION_STARTED, Map.of()))
-                .concatWithValues(event(ChatEventType.TURN_FINISHED, Map.of("status", "completed")))
-                .onErrorResume(cause -> {
-                    var failure = describeFailure(cause);
-                    return Flux.just(event(ChatEventType.TURN_FINISHED,
-                            Map.of("status", "failed", "error", Map.of("code", failure.code(), "message", failure.message()))));
-                });
+    ResponseEntity<Flux<ServerSentEvent<Map<String, Object>>>> stream(@Valid @RequestBody Question question) {
+        var events = Flux.defer(() -> {
+            var turn = chat.stream(question.message(), question.conversationId());
+            Map<String, Object> started = turn.expiresAt() == null
+                    ? Map.of("conversationId", turn.conversationId())
+                    : Map.of("conversationId", turn.conversationId(), "expiresAt", turn.expiresAt());
+            return turn.deltas().map(text -> event(ChatEventType.ANSWER_DELTA, Map.of("text", text)))
+                    .startWith(event(ChatEventType.TURN_STARTED, started), event(ChatEventType.GENERATION_STARTED, Map.of()))
+                    .concatWithValues(event(ChatEventType.TURN_FINISHED, Map.of("status", "completed")));
+        }).onErrorResume(cause -> {
+            var failure = describeFailure(cause);
+            return Flux.just(event(ChatEventType.TURN_FINISHED,
+                    Map.of("status", "failed", "error", Map.of("code", failure.code(), "message", failure.message()))));
+        });
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header("X-Accel-Buffering", "no").body(events);
     }
 
-    record Failure(String message) {}
+    record Question(@NotBlank String message, UUID conversationId) {}
+
+    record Failure(String code, String message) {}
 
     private record Problem(HttpStatus status, String code, String message) {}
 
     @ExceptionHandler({KnowledgeRetriever.EmbeddingFailure.class, DataAccessException.class,
-            OpenAIException.class, EmptyModelResponseException.class})
+            OpenAIException.class, EmptyModelResponseException.class, KnowledgeConversationExpiredException.class})
     ResponseEntity<Failure> failed(RuntimeException cause) {
         var failure = describeFailure(cause);
-        return ResponseEntity.status(failure.status()).cacheControl(CacheControl.noStore()).body(new Failure(failure.message()));
+        return ResponseEntity.status(failure.status()).cacheControl(CacheControl.noStore())
+                .body(new Failure(failure.code(), failure.message()));
     }
 
     private static Problem describeFailure(Throwable cause) {
@@ -79,6 +88,9 @@ class KnowledgeQuestionController {
 
     private static Problem classify(Throwable failure) {
         for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof KnowledgeConversationExpiredException) {
+                return new Problem(HttpStatus.GONE, "conversation_expired", cause.getMessage());
+            }
             if (cause instanceof KnowledgeRetriever.EmbeddingFailure) {
                 if (cause.getCause() == null) {
                     return new Problem(HttpStatus.BAD_GATEWAY, "embedding_failed", "问题向量化失败。模型返回的向量无效。");

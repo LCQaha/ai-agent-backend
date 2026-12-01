@@ -19,7 +19,7 @@ public class StatusMailComponent {
     private final JavaMailSender mailSender;
     private final TaskExecutor executor;
 
-    @Value("${spring.mail.username}")
+    @Value("${app.mail.from}")
     private String from;
 
     @Value("${app.mail.startup.to}")
@@ -46,7 +46,7 @@ public class StatusMailComponent {
 
     private void sendStartupNotice() {
         if (!StringUtils.hasText(from)) {
-            log.warn("启动通知未发送，请配置 MAIL_USERNAME");
+            log.warn("启动通知未发送，请配置发件地址");
             return;
         }
         SimpleMailMessage message = new SimpleMailMessage();

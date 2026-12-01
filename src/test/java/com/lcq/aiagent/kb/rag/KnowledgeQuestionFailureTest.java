@@ -1,5 +1,7 @@
 package com.lcq.aiagent.kb.rag;
 
+import com.lcq.aiagent.ai.config.ModelConfiguration;
+
 import com.openai.errors.OpenAIIoException;
 import com.openai.errors.OpenAIServiceException;
 import org.junit.jupiter.api.Test;
@@ -93,14 +95,17 @@ class KnowledgeQuestionFailureTest {
         var document = Document.builder().text("片段").metadata("path", "guide.md").metadata("section", "")
                 .metadata("lineStart", 1).metadata("lineEnd", 1).metadata("score", 1.0).build();
         when(embeddings.embed("你好")).thenReturn(new float[]{1});
-        when(jdbc.query(anyString(), ArgumentMatchers.<RowMapper<Document>>any(), any(Object[].class))).thenReturn(List.of(document));
+        when(jdbc.query(contains("<=>"), ArgumentMatchers.<RowMapper<Document>>any(), any(Object[].class)))
+                .thenReturn(List.of(document));
     }
 
     private void expectFailure(int statusCode, String stage) throws Exception {
         when(chat.getOptions()).thenReturn(ChatOptions.builder().build());
         var retriever = new KnowledgeRetriever(jdbc, embeddings, "test-model", 5);
+        var config = new ModelConfiguration();
         var service = new KnowledgeChatServiceImpl(ChatClient.builder(chat), retriever, List.of(),
-                new ClassPathResource("prompts/knowledge-rag.txt"));
+                new ClassPathResource("prompts/knowledge-rag.txt"), config.sessionService(), 20, 10,
+                config.chatModelSummarizer(chat));
         MockMvcBuilders.standaloneSetup(new KnowledgeQuestionController(service)).build()
                 .perform(post("/ai/kb/ask").contentType(MediaType.APPLICATION_JSON).content("{\"message\":\"你好\"}"))
                 .andExpect(status().is(statusCode))

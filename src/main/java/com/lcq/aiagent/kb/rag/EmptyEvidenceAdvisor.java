@@ -6,34 +6,31 @@ import org.springframework.ai.chat.client.advisor.api.CallAdvisor;
 import org.springframework.ai.chat.client.advisor.api.CallAdvisorChain;
 import org.springframework.ai.chat.client.advisor.api.StreamAdvisor;
 import org.springframework.ai.chat.client.advisor.api.StreamAdvisorChain;
-import org.springframework.ai.chat.messages.AssistantMessage;
-import org.springframework.ai.chat.model.ChatResponse;
-import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.rag.advisor.RetrievalAugmentationAdvisor;
 import reactor.core.publisher.Flux;
 
 import java.util.List;
 
-/** Uses the final, post-processed evidence from RAG before any model tokens can reach the client. */
+/** Reports an empty retrieval to the model separately from the user's own words. */
 record EmptyEvidenceAdvisor(int order) implements CallAdvisor, StreamAdvisor {
     @Override
     public ChatClientResponse adviseCall(ChatClientRequest request, CallAdvisorChain chain) {
-        return hasEvidence(request) ? chain.nextCall(request) : fallback(request);
+        return chain.nextCall(withEvidenceStatus(request));
     }
 
     @Override
     public Flux<ChatClientResponse> adviseStream(ChatClientRequest request, StreamAdvisorChain chain) {
-        return hasEvidence(request) ? chain.nextStream(request) : Flux.just(fallback(request));
+        return chain.nextStream(withEvidenceStatus(request));
     }
 
-    private boolean hasEvidence(ChatClientRequest request) {
-        return request.context().get(RetrievalAugmentationAdvisor.DOCUMENT_CONTEXT) instanceof List<?> evidence
-                && !evidence.isEmpty();
-    }
-
-    private ChatClientResponse fallback(ChatClientRequest request) {
-        var message = new AssistantMessage("知识库中没有找到可用于回答这个问题的资料。");
-        return new ChatClientResponse(new ChatResponse(List.of(new Generation(message))), request.context());
+    private ChatClientRequest withEvidenceStatus(ChatClientRequest request) {
+        if (request.context().get(RetrievalAugmentationAdvisor.DOCUMENT_CONTEXT) instanceof List<?> evidence
+                && !evidence.isEmpty()) {
+            return request;
+        }
+        var prompt = request.prompt().augmentSystemMessage(message -> message.mutate()
+                .text(message.getText() + "\n本轮没有检索到知识库片段。").build());
+        return new ChatClientRequest(prompt, request.context());
     }
 
     @Override

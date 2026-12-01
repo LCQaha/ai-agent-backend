@@ -34,6 +34,7 @@ public class UploadStorage {
     private final S3Presigner presigner;
 
     public UploadStorage(@Value("${app.kb.storage.endpoint:http://127.0.0.1:9000}") URI endpoint,
+                         @Value("${app.kb.storage.public-endpoint:${app.kb.storage.endpoint:http://127.0.0.1:9000}}") URI publicEndpoint,
                          @Value("${app.kb.storage.region:us-east-1}") String region,
                          @Value("${app.kb.storage.bucket:ai-agent-kb}") String bucket) {
         this.bucket = bucket;
@@ -41,7 +42,7 @@ public class UploadStorage {
         this.client = S3Client.builder().endpointOverride(endpoint).region(Region.of(region))
                 .requestChecksumCalculation(RequestChecksumCalculation.WHEN_REQUIRED)
                 .serviceConfiguration(configuration).build();
-        this.presigner = S3Presigner.builder().endpointOverride(endpoint).region(Region.of(region))
+        this.presigner = S3Presigner.builder().endpointOverride(publicEndpoint).region(Region.of(region))
                 .serviceConfiguration(configuration).build();
     }
 

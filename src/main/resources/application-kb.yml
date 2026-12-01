@@ -9,9 +9,13 @@ app:
     authorization-email: ${KB_AUTH_EMAIL:}
     storage:
       endpoint: ${KB_S3_ENDPOINT:http://127.0.0.1:9000}
+      public-endpoint: ${KB_S3_PUBLIC_ENDPOINT:${app.kb.storage.endpoint}}
       region: ${KB_S3_REGION:us-east-1}
       bucket: ${KB_S3_BUCKET:ai-agent-kb}
     etl:
       enabled: ${KB_ETL_ENABLED:false}
     rag:
+      strategy: ${KB_RAG_STRATEGY:AUTO}
+      text-candidates: ${KB_RAG_TEXT_CANDIDATES:32}
       top-k: ${KB_RAG_TOP_K:5}
+      parent-context-chars: ${KB_RAG_PARENT_CONTEXT_CHARS:12000}
